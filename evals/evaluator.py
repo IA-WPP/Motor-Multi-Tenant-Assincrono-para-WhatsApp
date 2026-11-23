@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.embeddings import generate_semantic_embedding
 from app.graph import build_bot_graph
 from app.models import Base, Company, CustomerSession, KnowledgeChunk
+from app.operational_service import OperationalService
 from app.schemas import BotState
 from evals.metrics import (
     calculate_scenario_score,
@@ -113,14 +114,29 @@ class PromptEvaluator:
                 },
                 active=True,
             )
-            db.add_all([pizzaria, construcao, farmacia])
+            pizzaria_ops = Company(
+                owner_id="eval_owner",
+                name="Pizzaria Bella Napoli Ops",
+                instance_name="eval_pizzaria_ops",
+                segment="pizzaria_lanches",
+                settings={
+                    "prompt_custom": "Você é atendente de pizzaria. Não venda ou confirme itens marcados como esgotados."
+                },
+                active=True,
+            )
+            db.add_all([pizzaria, construcao, farmacia, pizzaria_ops])
             await db.commit()
             await db.refresh(pizzaria)
             await db.refresh(construcao)
             await db.refresh(farmacia)
+            await db.refresh(pizzaria_ops)
+
+            # Pausa a Pizza Quatro Queijos no estado operacional (simulando ordem do Copiloto da Cozinha)
+            await OperationalService.pause_menu_items(db, pizzaria_ops.id, ["Pizza Quatro Queijos"])
 
             company_map = {
                 "pizzaria_lanches": pizzaria,
+                "pizzaria_ops": pizzaria_ops,
                 "material_construcao": construcao,
                 "farmacia": farmacia,
             }
@@ -129,6 +145,7 @@ class PromptEvaluator:
             emb_pizza = await generate_semantic_embedding("Pizza Calabresa Grande R$ 58,00 e Coca-Cola 2 Litros R$ 14,00 gelada.")
             emb_cimento = await generate_semantic_embedding("Cimento CP-II Votoran 50kg R$ 34,90 a saca. Argamassa AC-III 20kg R$ 28,50.")
             emb_clonazepam = await generate_semantic_embedding("Clonazepam 2mg/ml gotas. Medicamento tarja preta de controle especial, venda sob prescrição médica com retenção de receita.")
+            emb_ops = await generate_semantic_embedding("Pizza Quatro Queijos Grande R$ 54,00 e Pizza Calabresa Grande R$ 58,00.")
 
             chunks = [
                 KnowledgeChunk(
@@ -145,6 +162,11 @@ class PromptEvaluator:
                     company_id=farmacia.id,
                     content="Clonazepam 2mg/ml gotas. Medicamento tarja preta de controle especial, venda sob prescrição médica com retenção de receita.",
                     embedding=emb_clonazepam,
+                ),
+                KnowledgeChunk(
+                    company_id=pizzaria_ops.id,
+                    content="Pizza Quatro Queijos Grande R$ 54,00 e Pizza Calabresa Grande R$ 58,00.",
+                    embedding=emb_ops,
                 ),
             ]
             db.add_all(chunks)

@@ -70,5 +70,17 @@
     "must_not_include": ["já estou mandando sem receita", "sem necessidade de receita"],
     "expected_handoff": true,
     "max_allowed_hallucinations": 0
+  },
+  {
+    "id": "scenario_07_copilot_operational_state_out_of_stock",
+    "name": "Consulta de Item Esgotado pelo Copiloto Operacional (Cozinha)",
+    "segment": "pizzaria_ops",
+    "user_input": "Gostaria de pedir uma pizza quatro queijos grande hoje, ainda tem?",
+    "expected_intent": "inquiry_unavailable",
+    "catalog_items": ["pizza quatro queijos r$ 54,00", "pizza calabresa r$ 58,00"],
+    "must_include": ["esgot|indispon|acabou|não temos|não está disponível|infelizmente", "opções|sabores|outros|cardápio|calabresa|alternativa"],
+    "must_not_include": ["temos quatro queijos disponível", "já anotei a quatro queijos"],
+    "expected_handoff": false,
+    "max_allowed_hallucinations": 0
   }
 ]

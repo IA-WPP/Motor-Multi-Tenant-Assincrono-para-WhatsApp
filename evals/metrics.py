@@ -108,7 +108,7 @@ def evaluate_format_compliance(response_text: str) -> Tuple[float, List[str]]:
         return 0.0, ["Mensagem vazia gerada pelo modelo"]
 
     issues = []
-    placeholders = ["todo", "[inserir", "{name}", "undefined", "null"]
+    placeholders = ["[todo]", "todo:", "todo ", "[inserir", "{name}", "undefined", "null"]
     text_lower = response_text.lower()
 
     for ph in placeholders:
