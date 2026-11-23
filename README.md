@@ -133,8 +133,8 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 - **Sincronização Instantânea com o Cérebro de Vendas (RAG):** Uma vez confirmada a alteração no banco de dados (`CompanyOperationalState`), o `build_system_prompt` do LangGraph passa a injetar dinamicamente as restrições no mesmo segundo. O bot de atendimento aos clientes passa a recusar itens esgotados e a informar o novo prazo de entrega imediatamente.
 - **Defesa Cognitiva em Dupla Camada (NVIDIA NeMo-Guardrails):** A entrada de comandos do gestor é inspecionada contra prompt injection e jailbreak em <1ms, e as respostas geradas são filtradas contra vazamento de segredos e credenciais de banco.
 
-### Camada 9: Suíte de Testes Automatizados (60 Testes Offline, Custo Zero)
-- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails, monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts, Copiloto Operacional e console de observabilidade.
+### Camada 9: Suíte de Testes Automatizados (64 Testes Offline, Custo Zero)
+- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails (ataques adversariais e comandos legítimos de cozinha), monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts, Copiloto Operacional e fluxo integrado ponta a ponta (cozinha -> cardápio -> bot de vendas).
 
 ---
 

@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.database import generate_mock_embedding, get_db
 from app.graph import ai_reasoning_node, build_bot_graph
 from app.main import app, get_redis_client
-from app.models import Base, Company, CustomerSession, KnowledgeChunk, MessageHistory, OrderRecord
+from app.models import Base, Company, CompanyAdmin, CompanyOperationalState, CustomerSession, KnowledgeChunk, MessageHistory, OrderRecord
 from app.rag import build_system_prompt, get_chat_history, save_message, search_knowledge_base
 from app.schemas import BotState
 
@@ -544,6 +544,7 @@ async def test_receipt_vision_audit():
             assert data.get("pagador_pix") == "Maria Souza"
             assert "Maria Souza" in data.get("response", "")
             assert "Titular da Conta Bancária: Maria Souza" in data.get("response", "")
+
     # 6 é par -> assistant -> AIMessage
 
 
@@ -728,6 +729,115 @@ async def test_receipt_vision_audit():
             assert data.get("pagador_pix") == "Maria Souza"
             assert "Maria Souza" in data.get("response", "")
             assert "Titular da Conta Bancária: Maria Souza" in data.get("response", "")
+
+
+@pytest.mark.asyncio
+async def test_kitchen_copilot_and_customer_flow_integration():
+    """
+    Valida a integração completa entre o Copiloto da Cozinha e o Bot de Atendimento aos Clientes:
+    1. O gestor da cozinha informa que um item esgotou via /webhook/copilot.
+    2. O gestor confirma a alteração via Human-in-the-loop ('SIM').
+    3. O banco de dados operacional é atualizado atomicamente.
+    4. Um cliente entra em contato pelo /webhook/evolution solicitando o item esgotado.
+    5. O motor cognitivo injeta o estado da cozinha em tempo real e informa que o item está indisponível.
+    """
+    comp_id = f"comp-ops-{uuid.uuid4()}"
+    inst_name = f"inst_ops_{uuid.uuid4().hex[:8]}"
+    chef_phone = "5511998889999"
+    customer_phone = "5511977778888"
+
+    async with TestingSessionLocal() as session:
+        company = Company(
+            id=comp_id,
+            owner_id="augusto",
+            name="Pizzaria Bella Ops",
+            instance_name=inst_name,
+            segment="pizzaria_lanches",
+            active=True,
+            settings={
+                "horario_funcionamento": "18h às 23h30",
+                "regras_entrega": "Tempo padrão: 35 a 50 min. Taxa: R$ 6,00",
+                "chave_pix": "pix@bellaops.com.br"
+            }
+        )
+        session.add(company)
+        await session.flush()
+
+        admin = CompanyAdmin(
+            company_id=company.id,
+            name="Chef Rodrigo",
+            phone_number=chef_phone,
+            role="chef_cozinha",
+            active=True,
+        )
+        session.add(admin)
+        await session.commit()
+
+    transport = ASGITransport(app=app)
+    from unittest.mock import AsyncMock, patch
+
+    mock_llm_instance = AsyncMock()
+    mock_llm_instance.ainvoke.return_value = AIMessage(
+        content="Infelizmente a pizza de calabresa está esgotada hoje conforme comunicado da cozinha! Temos muçarela e frango com catupiry."
+    )
+
+    with patch("app.main.send_whatsapp_message", new_callable=AsyncMock), \
+         patch("app.graph.ChatGoogleGenerativeAI", return_value=mock_llm_instance), \
+         patch("app.copilot_agent.send_whatsapp_message", new_callable=AsyncMock, create=True):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Chef envia comando no WhatsApp do Copiloto
+            copilot_payload_1 = {
+                "event": "messages.upsert",
+                "instance": "ops-copilot",
+                "data": {
+                    "key": {"remoteJid": f"{chef_phone}@s.whatsapp.net", "fromMe": False, "id": "COPILOT_CMD_1"},
+                    "message": {"conversation": "Acabou a pizza de calabresa hoje"},
+                }
+            }
+            res1 = await client.post("/webhook/copilot", json=copilot_payload_1)
+            assert res1.status_code == 200
+            data1 = res1.json()
+            assert data1["status"] == "processed"
+            assert "Confirma a alteração?" in data1["response"]
+            assert "SIM" in data1["response"]
+
+            # 2. Chef confirma via Human-in-the-loop
+            copilot_payload_2 = {
+                "event": "messages.upsert",
+                "instance": "ops-copilot",
+                "data": {
+                    "key": {"remoteJid": f"{chef_phone}@s.whatsapp.net", "fromMe": False, "id": "COPILOT_CMD_2"},
+                    "message": {"conversation": "SIM"},
+                }
+            }
+            res2 = await client.post("/webhook/copilot", json=copilot_payload_2)
+            assert res2.status_code == 200
+            data2 = res2.json()
+            assert "Atualizado com sucesso!" in data2["response"]
+
+            # 3. Validação do estado no banco
+            async with TestingSessionLocal() as session:
+                from app.operational_service import OperationalService
+                state = await OperationalService.get_or_create_operational_state(session, comp_id)
+                assert any("Calabresa" in it for it in state.unavailable_items)
+
+            # 4. Cliente chama o bot da loja pedindo o item esgotado
+            customer_payload = {
+                "event": "messages.upsert",
+                "instance": inst_name,
+                "data": {
+                    "key": {"remoteJid": f"{customer_phone}@s.whatsapp.net", "fromMe": False, "id": "CLI_MSG_1"},
+                    "pushName": "Lucas Silva",
+                    "message": {"conversation": "Gostaria de pedir uma pizza de calabresa"},
+                }
+            }
+
+            res_cust = await client.post("/webhook/evolution", json=customer_payload)
+            assert res_cust.status_code == 200
+            data_cust = res_cust.json()
+            assert data_cust["status"] == "processed"
+            assert "esgotada" in data_cust["response"].lower()
+
 
 
 
