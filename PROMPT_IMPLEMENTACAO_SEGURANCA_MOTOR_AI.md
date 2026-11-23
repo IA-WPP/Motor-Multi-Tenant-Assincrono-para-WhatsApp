@@ -3,6 +3,9 @@
 > **Instruções para o Agente:**  
 > Você é um Arquiteto de Software Especialista em Cibersegurança de Aplicações de IA, Engenharia de Defesa em Profundidade (*Defense in Depth*) e Sistemas Conversacionais de Alta Escala.  
 > Seu objetivo é implementar, reforçar e plugar a arquitetura completa de segurança corporativa neste projeto. Siga rigorosamente as camadas, padrões de código, configurações e testes detalhados abaixo.
+> 
+> 🧠 **DIRETRIZ DE ASSIMILAÇÃO CONTEXTUAL & HUMAN-IN-THE-LOOP:**  
+> Ao ler a base de código do projeto de destino, examine a estrutura e assimile o contexto do negócio. Adapte as técnicas de segurança à realidade do projeto. Se o projeto NÃO possuir suporte a múltiplos chips ou gestão de cozinha, **não force a criação desses módulos**; em vez disso, aplique o **Human-in-the-Loop** diretamente onde ações críticas acontecem no fluxo existente (transbordo humano prioritário, confirmação de pedidos de alto valor, cancelamentos e prevenção de ações irreversíveis).
 
 ---
 
@@ -11,7 +14,7 @@
 2. **Segurança de Borda & Criptografia:** Validação estrita de webhooks em tempo constante (`hmac.compare_digest`) e controle de acesso baseado em papéis (RBAC com PBKDF2).
 3. **Resiliência Anti-Rajada & DoS:** Deduplicação atômica no Redis, travas distribuídas (*Distributed Lock*) e *Message Debouncer* para mensagens picadas.
 4. **Isolamento Estrito Multi-Tenant:** Segregação lógica inquebrável por `company_id` em banco de dados, vetores pgvector, filas, locks e memória conversacional.
-5. **Human-in-the-Loop Operacional:** Comandos que afetem estoque, cardápio ou prazos exigem confirmação humana afirmativa explícita.
+5. **Human-in-the-Loop Adaptativo:** Identificação contextual de ações críticas exigindo confirmação explícita ou transbordo para operador humano.
 6. **Auditoria & Rastreabilidade:** Emissão de logs estruturados em JSON para SIEM e monitoramento de conexão com push alerts e cooldown.
 7. **Quality Gates & Prompt Evals:** Bateria de testes automatizados com limiar mínimo de aprovação ($\ge 90\%$) antes de qualquer deploy em produção.
 
@@ -232,16 +235,35 @@ A liberação da trava deve ser realizada via **Lua Script** para garantir que a
 
 ---
 
-## 👨‍🍳 4. COPILOTO OPERACIONAL & HUMAN-IN-THE-LOOP (Chip de Gestão)
+## 🤝 4. HUMAN-IN-THE-LOOP (HITL) ADAPTATIVO & CONTROLE DE AÇÕES CRÍTICAS
 
-### 4.1 Separação do Canal de Operações
-- O bot de atendimento a clientes opera em uma instância.
-- O canal de suporte/copiloto dos gestores opera em canal/instância dedicada.
-- Mensagens enviadas para o Copiloto passam por:
-  1. **Validação Multi-Tenant de Borda:** Somente telefones previamente cadastrados na tabela `company_admins` têm permissão de interagir.
-  2. **Inspeção NVIDIA NeMo Guardrails:** Comandos maliciosos ou tentativas de roubo de API Key são bloqueados sumariamente.
-  3. **Human-in-the-Loop Obrigatório:** Qualquer comando que pause itens do cardápio, aumente o tempo de entrega ou suspenda a loja gera uma prévia formatada e aguarda confirmação afirmativa explícita (`"SIM"` ou `"CONFIRMO"`).
-  4. **Sincronização em Tempo Real com o RAG:** Uma vez confirmada, a alteração é gravada no banco (`CompanyOperationalState`) e injetada no System Prompt do bot de vendas de forma imediata.
+> **Atenção Agente Executor:**  
+> Você deve inspecionar a base de código do projeto e assimilar onde estão as regras de negócio sensíveis.  
+> Se o projeto não utilizar múltiplos chips ou copiloto de cozinha, **não force essa arquitetura desnecessariamente**. Em vez disso, aplique o **Human-in-the-Loop** de forma adaptativa no fluxo conversacional real do projeto.
+
+### 4.1 Assimilação Contextual do Projeto
+O agente deve mapear:
+1. **Ações Irreversíveis ou Críticas:** Fechamento de pedidos, geração de cobrança PIX/cartão, cancelamentos, estornos, emissão de comandos de produção ou alteração de parâmetros da empresa.
+2. **Políticas de Risco:** Tentativas de negociação de preço, solicitações de produtos restritos/controlados ou mensagens de frustração do cliente.
+
+### 4.2 Transbordo Humano Prioritário (*Human Handoff* <5ms)
+- Se o usuário solicitar intervenção humana (*"falar com atendente"*, *"humano urgente"*, *"não quero robô"*):
+  - A execução cognitiva do bot é interrompida imediatamente.
+  - A flag de estado `human_handoff: True` é persistida na sessão do cliente.
+  - A equipe humana é notificada via webhook ou painel operacional para assumir a conversa no WhatsApp.
+
+### 4.3 Confirmação Humana Explícita Prévia (Prevenção de Ações Cegas)
+- Para qualquer ação destrutiva ou de alto impacto identificada no projeto:
+  1. A IA formula uma prévia clara e educada da ação identificada.
+  2. O estado é retido em sessão temporária aguardando resposta humana afirmativa explícita (`"SIM"`, `"CONFIRMO"`).
+  3. Se o usuário responder `"NÃO"` ou `"CANCELA"`, o estado pendente é descartado sem nenhuma modificação persistida no banco de dados.
+
+### 4.4 Módulo Opcional: Copiloto de Gestão com Canal Separado (Caso Aplicável)
+Se o projeto demandar um canal de suporte dedicado para gestores/cozinha:
+- **Isolamento de Canal:** Canal/chip administrativo dedicado para não poluir o fluxo dos clientes.
+- **Validação de Borda:** Somente telefones previamente autorizados no banco executam comandos.
+- **Proteção NeMo Guardrails:** Comandos de gestão passam por inspeção de entrada para impedir injeções ou roubo de credenciais.
+- **Sincronização com o RAG:** Alterações aprovadas por HITL refletem instantaneamente no prompt dos clientes.
 
 ---
 
@@ -255,7 +277,7 @@ Implemente testes automatizados obrigatórios cobrindo 100% das regras:
    - Prevenção contra vazamento de chaves (Output Rails).
    - Teste de comandos legítimos de clientes e de cozinha (garantindo **zero falsos positivos**).
 2. `tests/test_harness.py`:
-   - Teste de fluxo integrado: Gestor pausa item via Copiloto $\rightarrow$ confirma $\rightarrow$ cliente chama bot de vendas $\rightarrow$ bot recusa o item esgotado e sugere alternativas.
+   - Teste de fluxo integrado: Validação de transbordo humano prioritário quando solicitado pelo usuário E confirmação explícita prévia de ações sensíveis (ou fluxo com Copiloto caso o projeto utilize canal de gestão).
 3. `tests/test_production_hardening.py`:
    - Rejeição de webhooks sem assinatura (401).
    - Rejeição de rotas administrativas sem token (401).
