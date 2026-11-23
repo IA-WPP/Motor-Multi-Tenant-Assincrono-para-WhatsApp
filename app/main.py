@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
-from typing import Optional
+import logging
+from typing import Any, Dict, Optional
 
 import redis.asyncio as aioredis
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -19,6 +20,8 @@ from app.schemas import EvolutionMessagePayload
 from app.security import verify_admin_api_key, verify_webhook_secret
 from app.vision import extract_receipt_info
 from app.webhook_processor import process_webhook_payload
+
+logger = logging.getLogger("whatsapp_engine.main")
 
 # Cliente Redis global para produção
 redis_client: Optional[aioredis.Redis] = None
@@ -240,3 +243,78 @@ async def get_all_instances_health(
         "requires_attention": offline_count > 0,
         "instances": summaries,
     }
+
+
+# =====================================================================
+# ROTAS DO COPILOTO OPERACIONAL (SUPORTE PARA GESTORES VIA WHATSAPP)
+# =====================================================================
+
+@app.post("/webhook/copilot", dependencies=[Depends(verify_webhook_secret)])
+async def copilot_webhook(
+    payload: EvolutionMessagePayload,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Endpoint dedicado para o Copiloto Operacional (Canal Oficial dos Gestores e Cozinha).
+    Recebe comandos em linguagem natural de administradores autorizados e atualiza a operação da loja.
+    """
+    if payload.is_from_me() or payload.is_group():
+        return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "ignored", "reason": "outbound_or_group"})
+
+    sender_phone = payload.get_phone_number()
+    message_text = payload.get_text_content() or ""
+
+    if not message_text.strip():
+        return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "empty_message"})
+
+    from app.copilot_agent import CopilotAgent
+    response_text = await CopilotAgent.process_message(db, sender_phone, message_text)
+
+    # Dispara a resposta de volta ao gestor pelo WhatsApp da plataforma
+    instance_name = payload.get_instance_name() or "ops-copilot"
+    try:
+        await send_whatsapp_message(instance_name, sender_phone, response_text)
+    except Exception as e:
+        logger.warning(f"[Copilot] Não foi possível despachar resposta via WhatsApp: {e}")
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={"status": "processed", "sender": sender_phone, "response": response_text}
+    )
+
+
+@app.post("/admin/companies/{company_id}/admins", dependencies=[Depends(verify_admin_api_key)])
+async def register_company_admin(
+    company_id: str,
+    payload: Dict[str, Any],
+    db: AsyncSession = Depends(get_db)
+):
+    """Cadastra um gestor autorizado a operar a loja via Copiloto."""
+    from app.models import CompanyAdmin
+    from app.operational_service import normalize_phone
+
+    phone = normalize_phone(payload.get("phone_number", ""))
+    name = payload.get("name", "Gestor")
+    role = payload.get("role", "gerente")
+
+    if not phone:
+        raise HTTPException(status_code=400, detail="Número de telefone obrigatório.")
+
+    # Verifica se a empresa existe
+    comp_res = await db.execute(select(Company).where(Company.id == company_id))
+    company = comp_res.scalar_one_or_none()
+    if not company:
+        raise HTTPException(status_code=404, detail="Empresa não localizada.")
+
+    admin = CompanyAdmin(
+        company_id=company.id,
+        phone_number=phone,
+        name=name,
+        role=role,
+        active=True
+    )
+    db.add(admin)
+    await db.commit()
+    await db.refresh(admin)
+    return {"status": "created", "admin_id": admin.id, "phone_number": admin.phone_number, "name": admin.name}
+

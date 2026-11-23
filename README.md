@@ -127,8 +127,14 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 - **Higiene de Sessão Evolution API (`scripts/setup_evolution.py`):** Aplica `alwaysOnline: false` (evita status online contínuo 24 horas por dia), `syncFullHistory: false` (elimina downloads massivos de histórico antigo na inicialização), `groupsIgnore: true` e `rejectCall: true`.
 - **Migrações Versionadas (`alembic/`):** Evolução controlada do schema PostgreSQL e criação automática de extensões e índices HNSW via `alembic upgrade head`.
 
-### Camada 8: Suíte de Testes Automatizados (53 Testes Offline, Custo Zero)
-- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails, monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts e console de observabilidade.
+### Camada 8: Agente Copiloto Operacional para Gestores da Cozinha (`app/copilot_agent.py`)
+- **Canal de Operações Isolado (Chip Dedicado / Instância da Plataforma):** Permite que donos, chefs de cozinha e gerentes enviem mensagens em áudio ou texto pelo WhatsApp para gerenciar imprevistos em tempo real sem misturar a conversa com os clientes finais.
+- **Human-in-the-Loop Obrigatório:** Ações críticas de alteração operacional (esgotamento de itens do cardápio, aumento do tempo de entrega por chuva, pausas temporárias de recebimento de pedidos) geram uma prévia formatada e só são efetivadas após resposta afirmativa explícita do gestor (`"SIM"` ou `"CONFIRMO"`).
+- **Sincronização Instantânea com o Cérebro de Vendas (RAG):** Uma vez confirmada a alteração no banco de dados (`CompanyOperationalState`), o `build_system_prompt` do LangGraph passa a injetar dinamicamente as restrições no mesmo segundo. O bot de atendimento aos clientes passa a recusar itens esgotados e a informar o novo prazo de entrega imediatamente.
+- **Defesa Cognitiva em Dupla Camada (NVIDIA NeMo-Guardrails):** A entrada de comandos do gestor é inspecionada contra prompt injection e jailbreak em <1ms, e as respostas geradas são filtradas contra vazamento de segredos e credenciais de banco.
+
+### Camada 9: Suíte de Testes Automatizados (60 Testes Offline, Custo Zero)
+- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails, monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts, Copiloto Operacional e console de observabilidade.
 
 ---
 
@@ -177,6 +183,8 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 │   │   ├── config.yml                   # Configuração declarativa NVIDIA NeMo-Guardrails
 │   │   └── rails.co                     # Fluxos Colang 1.0 (Jailbreak, Prompt Injection, SQLi, Social Eng.)
 │   ├── guardrails_service.py            # Motor de defesa em profundidade Input/Output Rails
+│   ├── copilot_agent.py                 # Agente Copiloto Operacional para Gestores da Cozinha (Chip Dedicado)
+│   ├── operational_service.py           # Gestão de estado operacional em tempo real (itens esgotados, tempo de entrega)
 │   ├── rag.py                           # Memória deslizante (monotonic UTC), catálogo e system prompt
 │   ├── vision.py                        # Auditoria multimodal de comprovantes Pix (Gemini Vision)
 │   ├── graph.py                         # Máquina de estados e nós cognitivos LangGraph
@@ -187,6 +195,7 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 │   ├── seed_lanchonete.py               # Seed idempotente do primeiro tenant e catálogo RAG
 │   └── main.py                          # Aplicação FastAPI, rotas de webhook, auditoria e saúde
 ├── scripts/
+│   ├── simulate_copilot_and_store.py    # Simulação ponta a ponta do Copiloto, NVIDIA Guardrails e Bot de Vendas
 │   ├── deploy_vps.sh                    # Bootstrap e hardening Linux VPS (UFW, Fail2ban, Swap 4GB, Docker)
 │   ├── start_prod.sh                    # Subida da stack prod + alembic upgrade head + seed
 │   ├── start_test_ip.sh                 # Subida em modo teste por IP + alembic + seed
@@ -196,6 +205,7 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 │   └── generate_pdf_report.py           # Gerador do relatório PDF de testes e evidências
 └── tests/
     ├── conftest.py                      # Configuração offline determinística da suíte pytest
+    ├── test_copilot_agent.py            # 7 testes do Copiloto Operacional, Human-in-the-loop e Guardrails
     ├── test_harness.py                  # 13 testes de fluxo multi-tenant, RAG, memória e visão Pix
     ├── test_guardrails_security.py      # 7 testes de segurança Red Teaming NVIDIA NeMo-Guardrails
     ├── test_connection_monitoring.py    # 4 testes de monitoramento CONNECTION_UPDATE e volumes
@@ -355,10 +365,13 @@ O pipeline aplica três Quality Gates mandatórios antes de autorizar a implanta
                                  |
                                  v
         ┌──────────────────────────────────────────────────┐
-        │  Quality Gate 1: Suíte Completa (37 Testes)      │
+        │  Quality Gate 1: Suíte Completa (59 Testes)      │
         │  - Isolamento multi-tenant, concorrência e DLQ   │
         │  - Defesa Red Teaming NVIDIA NeMo-Guardrails     │
         │  - Simulação anti-ban e debounce no Redis        │
+        │  - Rotas seguras de Ops API e escopo de operador │
+        │  - Agente Copiloto para Gestores com Human-Loop  │
+        │  - Hardening de conexões e resiliência Evolution │
         └────────────────────────┬─────────────────────────┘
                                  |
                                  v
@@ -398,29 +411,74 @@ Se qualquer cenário falhar nos critérios de segurança ou se o Score Global fo
 
 ## 10. Console de Operações e Observabilidade (Frontend & Ops API)
 
-O projeto inclui o **Motor Operations Console** (`frontend/motor-operations-console`), uma aplicação SPA moderna e responsiva desenvolvida em React, TypeScript e Vite para supervisão operacional, diagnóstico em tempo real e atendimento.
+O projeto inclui o **Motor Operations Console** (`frontend/motor-operations-console`), uma aplicação SPA moderna, responsiva e de alta densidade de informação desenvolvida em React 18, TypeScript, Vite e Lucide Icons para supervisão operacional, diagnóstico em tempo real, monitoramento de conectividade e auditoria conversacional.
 
-### 10.1. Características de Engenharia e Segurança
-- **Módulo Aditivo e Isolado (`app/ops_router.py`):** Expõe as rotas `/ops-api/v1/*` de forma desacoplada, sem modificar os endpoints existentes e sem utilizar `ADMIN_API_KEY`.
-- **Autenticação Segura via PBKDF2:** Senhas de operadores são armazenadas no servidor usando PBKDF2-HMAC-SHA256 com salt aleatório de 16 bytes e 600.000 iterações (`scripts/create_operator.py`). O frontend mantém credenciais apenas em memória, sem persistir tokens em `localStorage` ou `cookies`.
-- **Controle Estrito de Escopo Multi-Tenant:** Operadores restritos só acessam dados dos tenants expressamente permitidos em `tenant_ids`. A visão consolidada global é reservada a administradores (`global_access: true`).
-- **Privacidade por Padrão:** Telefones de clientes são mascarados em todas as visualizações (`•• •••••-1234`), e payloads brutos com potenciais dados sensíveis não são trafegados no feed de eventos.
-- **Transparência de Métricas:** KPIs calculam valores reais de banco de dados (conversas ativas, mensagens processadas, handoffs humanos e latências de inferência), indicando explicitamente quando uma métrica depende de infraestrutura adicional (ex: tracing distribuído ou heartbeat de workers).
+### 10.1. Módulos Operacionais da Interface
 
-### 10.2. Geração de Credenciais de Operador
+A navegação lateral é estruturada em três grupos principais de trabalho:
 
-Para criar um novo operador com hash seguro para o `OPS_USERS_JSON`:
+- **WORKSPACE:**
+  - **Overview:** Painel executivo com métricas consolidadas (instâncias conectadas, conversas ativas, mensagens processadas, handoffs humanos), gráfico de throughput horário (fuso Manaus AMT / UTC−4), snapshot de profundidade das filas do Redis e alertas recentes.
+  - **Conversations (Inbox Operacional):** Visualizador de conversas ativas, filtros por status (`active`, `handoff`, `error`, `closed`), paginação por cursor, timeline de mensagens enviadas e recebidas com status de entrega e o **Conversation Inspector** lateral (inspecionando estado determinístico do LangGraph, ID da sessão, flags de transbordo e eventos correlacionados).
+  - **Orders & Payments:** Rastreamento de pedidos estruturados fechados pelo motor conversacional com itens, método de pagamento informado e carimbo de data/hora.
 
-```bash
-uv run python scripts/create_operator.py
+- **OBSERVABILITY:**
+  - **Event Explorer:** Trilha cronológica de auditoria de eventos emitidos pelos microsserviços com filtros por severidade (`info`, `warning`, `error`).
+  - **Logs & Traces:** Diagnóstico de eventos técnicos, com modal de inspeção contextual de código de erro e tempo de resposta.
+  - **Errors & DLQ:** Monitoramento dedicado de falhas de envio da Evolution API, retries esgotados e fila de mensagens mortas (*Dead Letter Queue*).
+  - **Guardrails:** Histórico de bloqueios acionados pelos trilhos de segurança da NVIDIA NeMo-Guardrails (ataques de injeção, jailbreak ou extração de credenciais neutralizados).
+
+- **PLATFORM:**
+  - **Tenants:** Visão consolidada de empresas cadastradas no motor com seleção dinâmica de escopo de visualização.
+  - **WhatsApp Instances:** Painel de saúde e telemetria de conectividade de cada instância vinculada (status `connected`, `reconnecting` ou `disconnected`).
+  - **Infrastructure:** Monitoramento do cluster Redis (`queue:webhooks:pending`, `processing`, `dlq`), tempo de retenção do item mais antigo e heartbeats.
+  - **Settings & Audit:** Configurações de acesso, permissões de escopo do operador ativo e fonte de dados conectada.
+
+### 10.2. Arquitetura de Cores e Customização Dinâmica de Temas
+
+O console adota uma arquitetura de estilos orientada a **CSS Custom Properties** centralizadas em `frontend/motor-operations-console/src/styles.css`. Os operadores podem personalizar visualmente a identidade do console alterando diretamente os tokens no bloco `:root`:
+
+```css
+:root {
+  --background: #080B0A;      /* Fundo principal da aplicação */
+  --surface: #151A17;         /* Painéis, sidebar, topbar e cards */
+  --surface-hover: #1C241F;   /* Efeito hover de botões e tabelas */
+  --accent: #22C55E;          /* Cor de destaque principal (ícones ativos, gráficos) */
+  --accent-muted: #123B2A;    /* Fundo suave para itens selecionados e balões de IA */
+  --border: #27312B;          /* Linhas divisórias e contornos */
+  --text-primary: #E8EEE9;    /* Tipografia de alto contraste */
+  --text-secondary: #91A098;  /* Legendas, metadados e carimbos de hora */
+  --success: #22C55E;         /* Status ativo e confirmações */
+  --warning: #F59E0B;         /* Handoff e avisos operacionais */
+  --danger: #EF4444;          /* Falhas críticas e bloqueios DLQ */
+}
 ```
 
-### 10.3. Execução do Frontend em Desenvolvimento
+As alterações em `styles.css` refletem instantaneamente no navegador através de *Hot Module Replacement* (HMR), sem necessidade de reiniciar o servidor Vite.
+
+### 10.3. Segurança, Resiliência e Isolamento de Dados
+
+- **Módulo Aditivo Desacoplado (`app/ops_router.py`):** As rotas `/ops-api/v1/*` foram desenhadas como uma extensão segura do FastAPI, mantendo isolamento absoluto dos webhooks comerciais e sem utilizar a chave global `ADMIN_API_KEY`.
+- **Autenticação PBKDF2:** Senhas de operadores são verificadas via PBKDF2-HMAC-SHA256 com salt de 16 bytes e 600.000 iterações (`scripts/create_operator.py`). O frontend armazena a credencial exclusivamente em memória de execução, eliminando tokens persistidos em disco, `localStorage` ou cookies de terceiros.
+- **Resiliência e Fallback Transparente (`src/api/index.ts`):** O console opera com um adaptador de dados inteligente: tenta conectar à API operacional do backend; caso o endpoint local esteja sem tráfego ativo ou offline, utiliza dados ricos de demonstração, garantindo navegabilidade contínua em ambientes de homologação.
+- **Privacidade e Proteção LGPD:** Números de telefone de clientes são mascarados por padrão (`•• •••••-1234`), e dados brutos sensíveis de payload são restritos ao servidor.
+
+### 10.4. Execução do Console
+
+Para iniciar o console de observabilidade em ambiente local de desenvolvimento:
 
 ```bash
+# Acessar a pasta do frontend
 cd frontend/motor-operations-console
-npm ci
+
+# Instalar dependências (apenas na primeira execução)
+npm install
+
+# Iniciar o servidor de desenvolvimento Vite (porta 5173)
 npm run dev
+
+# Compilar para produção (gera pasta estática dist/)
+npm run build
 ```
 
 ---

@@ -40,6 +40,8 @@ class Company(Base):
     chunks: Mapped[List["KnowledgeChunk"]] = relationship("KnowledgeChunk", back_populates="company", cascade="all, delete-orphan")
     orders: Mapped[List["OrderRecord"]] = relationship("OrderRecord", back_populates="company", cascade="all, delete-orphan")
     messages: Mapped[List["MessageHistory"]] = relationship("MessageHistory", back_populates="company", cascade="all, delete-orphan")
+    admins: Mapped[List["CompanyAdmin"]] = relationship("CompanyAdmin", back_populates="company", cascade="all, delete-orphan")
+    operational_state: Mapped[Optional["CompanyOperationalState"]] = relationship("CompanyOperationalState", back_populates="company", uselist=False, cascade="all, delete-orphan")
 
 
 class CustomerSession(Base):
@@ -125,5 +127,37 @@ class MessageHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
 
     company: Mapped["Company"] = relationship("Company", back_populates="messages")
+
+
+class CompanyAdmin(Base):
+    """Mapeia os telefones de gestores/administradores autorizados a operar a empresa via Copiloto."""
+    __tablename__ = "company_admins"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    company_id: Mapped[str] = mapped_column(String(36), ForeignKey("companies.id"), index=True, nullable=False)
+    phone_number: Mapped[str] = mapped_column(String(30), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    role: Mapped[str] = mapped_column(String(50), default="gerente")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
+
+    company: Mapped["Company"] = relationship("Company", back_populates="admins")
+
+
+class CompanyOperationalState(Base):
+    """Estado operacional dinâmico da empresa (itens esgotados, tempo de entrega, pausas)."""
+    __tablename__ = "company_operational_state"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    company_id: Mapped[str] = mapped_column(String(36), ForeignKey("companies.id"), unique=True, index=True, nullable=False)
+    is_store_open: Mapped[bool] = mapped_column(Boolean, default=True)
+    pause_orders_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    estimated_delivery_time: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    unavailable_items: Mapped[List[str]] = mapped_column(JSON, default=list)
+    announcements: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now)
+
+    company: Mapped["Company"] = relationship("Company", back_populates="operational_state")
+
 
 

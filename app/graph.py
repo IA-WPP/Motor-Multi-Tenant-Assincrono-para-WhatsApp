@@ -320,8 +320,12 @@ async def ai_reasoning_node(state: BotState, config: RunnableConfig) -> Dict[str
     # 1. Busca dinâmica no catálogo (RAG)
     rag_context = await search_knowledge_base(db, state.company_id, text, top_k=3)
 
-    # 2. Constrói o System Prompt dinâmico
-    system_prompt = state.system_prompt_override or build_system_prompt(company, rag_context)
+    # 1.5 Recupera estado operacional em tempo real gerenciado pelo Copiloto
+    from app.operational_service import OperationalService
+    ops_state = await OperationalService.get_or_create_operational_state(db, state.company_id)
+
+    # 2. Constrói o System Prompt dinâmico incorporando os overrides operacionais
+    system_prompt = state.system_prompt_override or build_system_prompt(company, rag_context, operational_state=ops_state)
 
     # 3. Recupera o histórico conversacional recente
     history_messages = await get_chat_history(db, state.company_id, state.phone_number, limit=6)

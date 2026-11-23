@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Any, List, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -156,10 +156,11 @@ def get_pizzaria_full_menu_greeting(company_name: str = "Sabor & Forno Pizzaria 
     return get_pizzaria_compact_greeting(company_name)
 
 
-def build_system_prompt(company: Company, rag_context: Optional[str]) -> str:
+def build_system_prompt(company: Company, rag_context: Optional[str], operational_state: Optional[Any] = None) -> str:
     """
     Constrói dinamicamente o System Prompt combinando a identidade da loja,
-    diretrizes de atendimento humanizado (prompt_principal), políticas operacionais
+    diretrizes de atendimento humanizado (prompt_principal), políticas operacionais,
+    estado operacional em tempo real (itens esgotados, tempo de entrega)
     e a base de dados do catálogo RAG (rag_pizzaria).
     """
     settings = company.settings or {}
@@ -167,6 +168,24 @@ def build_system_prompt(company: Company, rag_context: Optional[str]) -> str:
     entrega = settings.get("regras_entrega", "Tempo de entrega: 35 a 50 minutos (pico até 60 min). Taxa: R$ 6,00 bairros centrais | R$ 10,00 a R$ 14,00 demais bairros.")
     chave_pix = settings.get("chave_pix", "PIX CNPJ: 12.345.678/0001-90 - Sabor & Forno")
     politicas_extras = settings.get("politicas", "Cartão de Crédito/Débito (motoboy leva maquininha) | Dinheiro com troco informado")
+
+    # Injeção dinâmica do estado operacional gerenciado pelo Copiloto dos administradores
+    ops_overrides = ""
+    if operational_state:
+        unavailable = getattr(operational_state, "unavailable_items", None) or []
+        deliv_time = getattr(operational_state, "estimated_delivery_time", None)
+        announcement = getattr(operational_state, "announcements", None)
+        is_open = getattr(operational_state, "is_store_open", True)
+
+        if unavailable:
+            itens_str = ", ".join(unavailable)
+            ops_overrides += f"\n- ITENS ESGOTADOS HOJE (NÃO VENDER / NÃO CONFIRMAR): {itens_str}. Se o cliente pedir qualquer um desses itens, informe educadamente que esgotou por hoje e recomende alternativas."
+        if deliv_time:
+            entrega = f"Tempo de entrega informado pela cozinha agora: {deliv_time}."
+        if announcement:
+            ops_overrides += f"\n- AVISO ESPECIAL DA COZINHA HOJE: {announcement}"
+        if not is_open:
+            ops_overrides += f"\n- STATUS DA COZINHA: PEDIDOS PAUSADOS TEMPORARIAMENTE. Informe ao cliente com gentileza que a cozinha está em pausa técnica no momento e peça para aguardar alguns instantes."
 
     catalog_section = (
         f"BASE DE DADOS E CONHECIMENTO DA LANCHONETE & PIZZARIA (RAG):\n{rag_context}"
@@ -183,7 +202,7 @@ INFORMAÇÕES OPERACIONAIS:
 - Horário de Funcionamento: {horario}
 - Regras de Entrega: {entrega}
 - Informações de Pagamento / PIX: {chave_pix}
-- Políticas Gerais: {politicas_extras}
+- Políticas Gerais: {politicas_extras}{ops_overrides}
 
 {catalog_section}
 

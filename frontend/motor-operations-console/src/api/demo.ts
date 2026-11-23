@@ -40,7 +40,7 @@ const wait = async <T,>(value: T, signal?: AbortSignal): Promise<T> => {
 };
 const scope = <T extends { tenantId: string }>(rows: T[], tenantId: string | null) => rows.filter(r => !tenantId || r.tenantId === tenantId);
 export const demoApi: OperationsApi = {
-  session: signal => wait({ operator: { name: 'Alex Morgan', role: 'Operador · demonstração' }, canViewGlobal: true, tenants }, signal),
+  session: signal => wait({ operator: { name: 'augrocky', role: 'Operador · demonstração' }, canViewGlobal: true, tenants }, signal),
   overview: (tenantId, from, to, signal) => {
     const rows = scope(conversations, tenantId).filter(c => c.updatedAt >= from && c.updatedAt <= to);
     const evs = scope(events, tenantId).filter(e => e.at >= from && e.at <= to);
