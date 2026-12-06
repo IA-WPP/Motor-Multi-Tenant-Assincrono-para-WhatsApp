@@ -160,6 +160,37 @@ class EvolutionMessagePayload(BaseModel):
             return str(img_msg["base64"])
         return None
 
+    def is_audio(self) -> bool:
+        """Verifica se a mensagem contém áudio ou nota de voz (audioMessage)."""
+        if not self.data or not isinstance(self.data, dict):
+            return False
+        msg = self.data.get("message")
+        if not msg or not isinstance(msg, dict):
+            return False
+        return "audioMessage" in msg
+
+    def get_audio_mime_type(self) -> str:
+        """Extrai o mimetype do áudio (padrão WhatsApp: audio/ogg)."""
+        if not self.data or not isinstance(self.data, dict):
+            return "audio/ogg"
+        msg = self.data.get("message") or {}
+        audio_msg = msg.get("audioMessage") or {}
+        raw_mime = str(audio_msg.get("mimetype") or "audio/ogg")
+        return raw_mime.split(";")[0].strip() or "audio/ogg"
+
+    def get_inline_audio_base64(self) -> Optional[str]:
+        """Extrai o base64 do áudio se enviado inline no webhook."""
+        inline = self.get_inline_base64()
+        if inline:
+            return inline
+        if not self.data or not isinstance(self.data, dict):
+            return None
+        msg = self.data.get("message") or {}
+        audio_msg = msg.get("audioMessage") or {}
+        if "base64" in audio_msg and audio_msg["base64"]:
+            return str(audio_msg["base64"])
+        return None
+
 
 class BotState(BaseModel):
     """Estado unificado para orquestração da máquina de estados no LangGraph."""

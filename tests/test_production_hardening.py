@@ -391,3 +391,76 @@ async def test_copilot_webhook_hardening_and_admin_security(monkeypatch):
             assert "Segurança do Sistema" in attack_data["response"] or "Guardrails" in attack_data["response"]
 
 
+@pytest.mark.asyncio
+async def test_production_fail_closed_auth_when_secrets_missing(monkeypatch):
+    """Em APP_ENV=production, WEBHOOK_SECRET e ADMIN_API_KEY vazios devem falhar fechado (503)."""
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "WEBHOOK_SECRET", "")
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res_wh = await client.post("/webhook/evolution", json={"event": "MESSAGES_UPSERT"})
+        assert res_wh.status_code == 503
+
+        res_cp = await client.post("/webhook/copilot", json={"event": "MESSAGES_UPSERT"})
+        assert res_cp.status_code == 503
+
+        res_adm = await client.get("/api/instances/health")
+        assert res_adm.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_copilot_pending_state_persists_in_redis_across_workers():
+    """Garante que o fluxo Human-in-the-loop do Copiloto usa o Redis para funcionar entre múltiplos workers."""
+    from app.copilot_agent import CopilotAgent, _COPILOT_PENDING_ACTIONS
+    from app.models import CompanyAdmin
+    from app.operational_service import OperationalService
+
+    comp_id = "comp-redis-copilot-01"
+    chef_phone = "5511988887766"
+
+    async with TestingSessionLocal() as db:
+        existing = (await db.execute(select(Company).where(Company.id == comp_id))).scalar_one_or_none()
+        if not existing:
+            db.add(
+                Company(
+                    id=comp_id,
+                    owner_id="owner-rc",
+                    name="Pizzaria MultiWorker",
+                    instance_name="inst_mw_01",
+                    segment="pizzaria_lanches",
+                    active=True,
+                )
+            )
+            await db.flush()
+            db.add(
+                CompanyAdmin(
+                    company_id=comp_id,
+                    phone_number=chef_phone,
+                    name="Chef Redis",
+                    role="kitchen_manager",
+                    active=True,
+                )
+            )
+            await db.commit()
+
+    async with TestingSessionLocal() as db:
+        resp_ask = await CopilotAgent.process_message(db, chef_phone, "Acabou a portuguesa hoje", redis=fake_redis)
+        assert "Confirma a alteração?" in resp_ask
+
+    # Simula outro worker (memória local limpa, estado apenas no Redis)
+    _COPILOT_PENDING_ACTIONS.clear()
+    stored = await fake_redis.get(f"copilot:pending:{chef_phone}")
+    assert stored is not None
+
+    async with TestingSessionLocal() as db:
+        resp_confirm = await CopilotAgent.process_message(db, chef_phone, "SIM", redis=fake_redis)
+        await db.commit()
+        assert "Atualizado com sucesso!" in resp_confirm
+
+        state = await OperationalService.get_or_create_operational_state(db, comp_id)
+        assert any("Portuguesa" in item for item in state.unavailable_items)
+        assert await fake_redis.get(f"copilot:pending:{chef_phone}") is None
+
+

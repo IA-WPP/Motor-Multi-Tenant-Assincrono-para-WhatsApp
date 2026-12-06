@@ -22,7 +22,7 @@ from app.logging_config import log_audit_event
 from app.message_buffer import MessageDebouncer
 from app.models import AuditLog, Company, OrderRecord
 from app.schemas import BotState, EvolutionMessagePayload
-from app.vision import extract_receipt_info
+from app.vision import extract_receipt_info, transcribe_audio_base64
 
 # Grafo padrão reutilizado entre execuções
 _default_bot_graph = build_bot_graph()
@@ -111,6 +111,42 @@ async def process_webhook_payload(
         }
 
     company_id = company.id
+
+    # 2.2 Transcrição automática de Áudio (audioMessage) quando não houver texto
+    if payload.is_audio() and not text:
+        audio_b64 = payload.get_inline_audio_base64()
+        if not audio_b64:
+            audio_b64 = await fetch_evolution_media_base64(
+                instance_name, (payload.data or {}).get("message", {})
+            )
+        if audio_b64:
+            transcribed = await transcribe_audio_base64(
+                audio_b64,
+                mime_type=payload.get_audio_mime_type(),
+                api_key=(company.settings or {}).get("gemini_api_key"),
+            )
+            if transcribed:
+                text = transcribed
+
+        if not text:
+            fallback_audio = (
+                "Recebi seu áudio, mas não consegui transcrevê-lo com clareza no momento. "
+                "Pode digitar sua mensagem por texto, por favor?"
+            )
+            await _dispatch_message(
+                instance_name,
+                phone_number,
+                fallback_audio,
+                await_send=await_send,
+                remote_jid=payload.get_remote_jid(),
+                message_id=message_id,
+                simulate_presence=True,
+            )
+            return status.HTTP_200_OK, {
+                "status": "processed",
+                "response": fallback_audio,
+                "audio_transcribed": False,
+            }
 
     # 2.5 Debounce e Consolidação de Mensagens Picadas no Redis
     if not payload.is_image_or_document() and text and redis:
@@ -288,6 +324,32 @@ async def process_webhook_payload(
         bot_response = final_state.get("bot_response", "")
         if company.segment in ["pizzaria_lanches", "pizzaria", "lanchonete"]:
             bot_response = bot_response.replace("*", "")
+
+        # Disparo automático de comanda para a cozinha quando um pedido é registrado no grafo
+        created_order_id = final_state.get("order_id")
+        cozinha_phone = (company.settings or {}).get("whatsapp_cozinha")
+        if created_order_id and cozinha_phone:
+            itens_list = final_state.get("cart") or []
+            itens_desc = "\n".join(
+                f"  • {it.get('descricao', 'Item')} (x{it.get('quantidade', 1)})"
+                for it in itens_list
+            ) or "  • Conforme pedido no WhatsApp"
+            comanda_cozinha = (
+                f"🔔 NOVO PEDIDO #{str(created_order_id)[:8].upper()} 🔔\n"
+                "────────────────────────────────────────\n"
+                f"👤 Cliente: {customer_name} ({phone_number})\n"
+                f"📍 Entrega: {final_state.get('delivery_address') or 'A confirmar'}\n"
+                f"💳 Pagamento: {final_state.get('payment_method') or 'A combinar'}\n\n"
+                f"📦 ITENS:\n{itens_desc}\n"
+                "────────────────────────────────────────"
+            )
+            await _dispatch_message(
+                instance_name,
+                cozinha_phone,
+                comanda_cozinha,
+                await_send=await_send,
+                simulate_presence=False,
+            )
 
         if bot_response:
             sent = await _dispatch_message(

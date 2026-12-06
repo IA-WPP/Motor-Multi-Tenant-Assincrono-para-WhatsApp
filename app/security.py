@@ -12,6 +12,11 @@ async def verify_webhook_secret(request: Request) -> None:
     """
     expected = (settings.WEBHOOK_SECRET or "").strip()
     if not expected:
+        if settings.APP_ENV.lower() == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WEBHOOK_SECRET não configurado em ambiente de produção.",
+            )
         return
 
     provided = (
@@ -36,6 +41,11 @@ async def verify_admin_api_key(request: Request) -> None:
     """
     expected = (settings.ADMIN_API_KEY or "").strip()
     if not expected:
+        if settings.APP_ENV.lower() == "production":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="ADMIN_API_KEY não configurada em ambiente de produção.",
+            )
         return
 
     auth_header = request.headers.get("Authorization", "")

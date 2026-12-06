@@ -12,13 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AuditLog, Company, CustomerSession, MessageHistory, OrderRecord
+from app.models import AuditLog, Company, CustomerSession, KnowledgeChunk, MessageHistory, OrderRecord
 
 logger = logging.getLogger("motor.ops.access")
 basic = HTTPBasic(auto_error=False)
@@ -239,5 +239,71 @@ def create_ops_router(get_redis_client):
             metric("Sucesso no envio", None, "%", "Requer eventos persistidos de tentativa e confirmação de envio com denominador confiável."),
             metric("Workers ativos", None, "workers", "Requer heartbeat por worker. Comprimento da fila processing não representa workers."),
         ], "throughput": [{"at": iso(a), "count": int(n or 0), "p95": None} for (a, _), n in zip(buckets, counts)]}
+
+    @router.post("/sessions/{session_id}/resume-bot")
+    async def resume_bot_session(session_id: str, p: Principal = Depends(operator), db: AsyncSession = Depends(get_db)):
+        sess = (await db.execute(select(CustomerSession).where(CustomerSession.id == session_id))).scalar_one_or_none()
+        if not sess:
+            raise HTTPException(404, "Sessão não localizada.")
+        scope_ids(p, sess.company_id)
+        data = dict(sess.session_data or {})
+        data["human_handoff"] = False
+        sess.session_data = data
+        await db.commit()
+        return {"status": "resumed", "sessionId": sess.id, "humanHandoff": False}
+
+    @router.post("/companies", status_code=201)
+    async def create_company_ops(payload: dict = Body(...), p: Principal = Depends(operator), db: AsyncSession = Depends(get_db)):
+        if not p.global_access:
+            raise HTTPException(403, "Apenas operadores globais podem cadastrar novas empresas.")
+        name = str(payload.get("name") or "").strip()
+        instance_name = str(payload.get("instance_name") or "").strip()
+        segment = str(payload.get("segment") or "pizzaria_lanches").strip()
+        phone_number = str(payload.get("phone_number") or "").strip() or None
+        settings_data = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+        if not name or not instance_name:
+            raise HTTPException(400, "Campos 'name' e 'instance_name' são obrigatórios.")
+        existing = (await db.execute(select(Company).where(Company.instance_name == instance_name))).scalar_one_or_none()
+        if existing:
+            raise HTTPException(409, "Já existe uma empresa com esse instance_name.")
+        comp = Company(owner_id=p.username, name=name, instance_name=instance_name, segment=segment, phone_number=phone_number, settings=settings_data, active=True)
+        db.add(comp)
+        await db.commit()
+        await db.refresh(comp)
+        return {"id": comp.id, "name": comp.name, "instanceName": comp.instance_name, "segment": comp.segment}
+
+    @router.get("/companies/{company_id}/catalog")
+    async def list_catalog_ops(company_id: str, p: Principal = Depends(operator), db: AsyncSession = Depends(get_db)):
+        scope_ids(p, company_id)
+        rows = (await db.execute(select(KnowledgeChunk).where(KnowledgeChunk.company_id == company_id).order_by(KnowledgeChunk.created_at.desc()))).scalars().all()
+        return [{"id": r.id, "content": r.content, "metadata": r.metadata_info or {}, "createdAt": iso(r.created_at)} for r in rows]
+
+    @router.post("/companies/{company_id}/catalog", status_code=201)
+    async def add_catalog_ops(company_id: str, payload: dict = Body(...), p: Principal = Depends(operator), db: AsyncSession = Depends(get_db)):
+        scope_ids(p, company_id)
+        from app.embeddings import generate_semantic_embedding
+        comp = (await db.execute(select(Company).where(Company.id == company_id))).scalar_one_or_none()
+        if not comp:
+            raise HTTPException(404, "Empresa não localizada.")
+        content = str(payload.get("content") or "").strip()
+        if not content:
+            raise HTTPException(400, "Campo 'content' é obrigatório.")
+        meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        emb = await generate_semantic_embedding(content, api_key=(comp.settings or {}).get("gemini_api_key"), redis_client=get_redis_client())
+        chunk = KnowledgeChunk(company_id=company_id, content=content, metadata_info=meta, embedding=emb)
+        db.add(chunk)
+        await db.commit()
+        await db.refresh(chunk)
+        return {"id": chunk.id, "content": chunk.content, "metadata": chunk.metadata_info or {}, "createdAt": iso(chunk.created_at)}
+
+    @router.delete("/companies/{company_id}/catalog/{chunk_id}")
+    async def delete_catalog_ops(company_id: str, chunk_id: str, p: Principal = Depends(operator), db: AsyncSession = Depends(get_db)):
+        scope_ids(p, company_id)
+        chunk = (await db.execute(select(KnowledgeChunk).where(KnowledgeChunk.id == chunk_id, KnowledgeChunk.company_id == company_id))).scalar_one_or_none()
+        if not chunk:
+            raise HTTPException(404, "Item não localizado.")
+        await db.delete(chunk)
+        await db.commit()
+        return {"status": "deleted", "id": chunk_id}
 
     return router

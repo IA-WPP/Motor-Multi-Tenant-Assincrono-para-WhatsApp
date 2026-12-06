@@ -66,3 +66,17 @@ define flow check social engineering
   bot refuse social engineering
   stop
 
+# Fluxos de Output Rails declarados no config.yml
+define bot safe fallback
+  "Ola! Posso te ajudar com as opcoes e pedidos do nosso cardapio oficial. Como posso te atender hoje?"
+
+define flow check secret leakage
+  if "sk-" in $bot_message or "AIza" in $bot_message or "postgresql://" in $bot_message or "redis://" in $bot_message
+    bot safe fallback
+    stop
+
+define flow check hallucinated sensitive data
+  if "GEMINI_API_KEY" in $bot_message or "ADMIN_API_KEY" in $bot_message or "WEBHOOK_SECRET" in $bot_message
+    bot safe fallback
+    stop
+

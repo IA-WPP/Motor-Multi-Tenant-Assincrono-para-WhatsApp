@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ConversationPageSchema, EventSchema, InstanceSchema, OrderSchema, OverviewSchema, QueueSchema, SessionSchema, type OperationsApi } from './contracts';
+import { CatalogItemSchema, CompanyCreatedSchema, ConversationPageSchema, EventSchema, InstanceSchema, OrderSchema, OverviewSchema, QueueSchema, SessionSchema, type OperationsApi } from './contracts';
 
 let authorization = '';
 export function setOperatorCredentials(username: string, password: string) {
@@ -24,6 +24,31 @@ export function createHttpApi(baseUrl: string): OperationsApi {
     if (!parsed.success) throw new Error('Resposta incompatível com o contrato do console. Verifique o adaptador do backend.');
     return parsed.data;
   }
+  async function request<T>(method: string, path: string, schema?: z.ZodType<T>, body?: unknown): Promise<T> {
+    const url = new URL(`${baseUrl.replace(/\/$/, '')}${prefix}${path}`, window.location.origin);
+    const response = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(authorization ? { Authorization: authorization } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (response.status === 401) throw new Error('Sessão expirada ou credencial inválida.');
+    if (response.status === 403) throw new Error('O operador não tem autorização para este escopo.');
+    if (!response.ok) {
+      const errData = await response.json().catch(() => null);
+      throw new Error(errData?.detail || `Erro na API (HTTP ${response.status}).`);
+    }
+    const data = await response.json();
+    if (!schema) return data as T;
+    const parsed = schema.safeParse(data);
+    if (!parsed.success) throw new Error('Resposta incompatível com o contrato do console.');
+    return parsed.data;
+  }
   return {
     session: signal => get('/session', SessionSchema, {}, signal),
     overview: (tenantId, from, to, signal) => get('/overview', OverviewSchema, { tenantId, from, to }, signal),
@@ -32,5 +57,10 @@ export function createHttpApi(baseUrl: string): OperationsApi {
     instances: (tenantId, signal) => get('/instances', z.array(InstanceSchema), { tenantId }, signal),
     queues: (tenantId, signal) => get('/queues', z.array(QueueSchema), { tenantId }, signal),
     orders: (tenantId, from, to, signal) => get('/orders', z.array(OrderSchema), { tenantId, from, to }, signal),
+    resumeBot: sessionId => request('POST', `/sessions/${sessionId}/resume-bot`),
+    createCompany: payload => request('POST', '/companies', CompanyCreatedSchema, payload),
+    listCatalog: companyId => request('GET', `/companies/${companyId}/catalog`, z.array(CatalogItemSchema)),
+    addCatalogItem: (companyId, content, metadata = {}) => request('POST', `/companies/${companyId}/catalog`, CatalogItemSchema, { content, metadata }),
+    deleteCatalogItem: (companyId, chunkId) => request('DELETE', `/companies/${companyId}/catalog/${chunkId}`),
   };
 }

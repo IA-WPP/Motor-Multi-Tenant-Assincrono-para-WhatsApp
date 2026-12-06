@@ -235,6 +235,11 @@ DIRETRIZES DE POSTURA E COMUNICAÇÃO:
 
 6. Formatação Limpa sem Asteriscos:
    - Sempre responda e entregue as respostas de forma correta, educada, assertiva e formatada sem asteriscos (não utilize caracteres de asterisco para negrito).
+
+7. Registro Estruturado de Pedido Confirmado:
+   - SOMENTE quando o cliente já tiver escolhido os itens e informado endereço completo (ou retirada no balcão) E forma de pagamento para finalizar o pedido, inclua EXATAMENTE na última linha da resposta o bloco oculto abaixo (sem quebrar a leitura do cliente):
+     <!--ORDER_JSON:{{"items":[{{"descricao":"Nome do Item","quantidade":1}}],"delivery_address":"Endereço informado","payment_method":"Forma de pagamento"}}-->
+   - Nunca inclua esse bloco enquanto ainda estiver tirando dúvidas ou coletando dados faltantes.
 """
     return prompt.strip()
 

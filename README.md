@@ -127,14 +127,16 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 - **Higiene de Sessão Evolution API (`scripts/setup_evolution.py`):** Aplica `alwaysOnline: false` (evita status online contínuo 24 horas por dia), `syncFullHistory: false` (elimina downloads massivos de histórico antigo na inicialização), `groupsIgnore: true` e `rejectCall: true`.
 - **Migrações Versionadas (`alembic/`):** Evolução controlada do schema PostgreSQL e criação automática de extensões e índices HNSW via `alembic upgrade head`.
 
-### Camada 8: Agente Copiloto Operacional para Gestores da Cozinha (`app/copilot_agent.py`)
-- **Canal de Operações Isolado (Chip Dedicado / Instância da Plataforma):** Permite que donos, chefs de cozinha e gerentes enviem mensagens em áudio ou texto pelo WhatsApp para gerenciar imprevistos em tempo real sem misturar a conversa com os clientes finais.
-- **Human-in-the-Loop Obrigatório:** Ações críticas de alteração operacional (esgotamento de itens do cardápio, aumento do tempo de entrega por chuva, pausas temporárias de recebimento de pedidos) geram uma prévia formatada e só são efetivadas após resposta afirmativa explícita do gestor (`"SIM"` ou `"CONFIRMO"`).
-- **Sincronização Instantânea com o Cérebro de Vendas (RAG):** Uma vez confirmada a alteração no banco de dados (`CompanyOperationalState`), o `build_system_prompt` do LangGraph passa a injetar dinamicamente as restrições no mesmo segundo. O bot de atendimento aos clientes passa a recusar itens esgotados e a informar o novo prazo de entrega imediatamente.
-- **Defesa Cognitiva em Dupla Camada (NVIDIA NeMo-Guardrails):** A entrada de comandos do gestor é inspecionada contra prompt injection e jailbreak em <1ms, e as respostas geradas são filtradas contra vazamento de segredos e credenciais de banco.
+### Camada 8: Agente Copiloto Operacional & Operação Comercial SaaS
+- **Canal de Operações Isolado (`app/copilot_agent.py`):** Permite que donos, chefs de cozinha e gerentes enviem mensagens em texto ou **áudio** (`audioMessage` transcrito via Gemini 2.5 Flash) pelo WhatsApp para gerenciar imprevistos em tempo real sem misturar a conversa com os clientes finais.
+- **Human-in-the-Loop Persistido em Redis:** Ações críticas de alteração operacional (esgotamento de itens do cardápio, aumento do tempo de entrega por chuva, pausas temporárias de recebimento de pedidos) geram uma prévia formatada e armazenam a pendência no Redis (compatível com múltiplos workers Uvicorn), só sendo efetivadas após confirmação explícita (`"SIM"` ou `"CONFIRMO"`).
+- **Sincronização Instantânea com o Cérebro de Vendas (RAG):** Uma vez confirmada a alteração no banco (`CompanyOperationalState`), o `build_system_prompt` do LangGraph injeta dinamicamente as restrições em tempo real.
+- **Fechamento Estruturado de Pedidos & Comanda Automática:** No atendimento conversacional (`ai_reasoning_node`), ao confirmar itens, endereço e pagamento, o motor grava o `OrderRecord` no banco e dispara a comanda automaticamente para o `whatsapp_cozinha` configurado.
+- **Pausa Automática Pós-Handoff & Onboarding Multi-Tenant:** Quando `human_handoff=True` é ativado, o bot silencia automaticamente para o atendente humano assumir no WhatsApp, podendo ser retomado pelo Console Web (`/ops-api/v1/sessions/{session_id}/resume-bot`) ou via API (`/admin/companies/*`, com CRUD completo de empresas e catálogo RAG).
+- **Defesa Cognitiva em Dupla Camada (NVIDIA NeMo-Guardrails):** Entrada e saída do Copiloto e dos clientes protegidas por Input/Output Rails, além de autenticação *fail-closed* em `APP_ENV=production`.
 
-### Camada 9: Suíte de Testes Automatizados (64 Testes Offline, Custo Zero)
-- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails (ataques adversariais e comandos legítimos de cozinha), monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts, Copiloto Operacional e fluxo integrado ponta a ponta (cozinha -> cardápio -> bot de vendas).
+### Camada 9: Suíte de Testes Automatizados (70 Testes Offline, Custo Zero)
+- Executada via `pytest` com `sqlite+aiosqlite:///:memory:`, `fakeredis.aioredis.FakeRedis` e mocks determinísticos cobrindo todo o ciclo funcional, segurança NeMo-Guardrails (ataques adversariais e comandos legítimos de cozinha), monitoramento de conexão, hardening V2, debounce no Redis, simulação de presença humana, avaliação contínua de prompts, Copiloto Operacional, transcrição de áudio, fechamento de pedidos, pausa pós-handoff, onboarding de lojas e console de observabilidade.
 
 ---
 
@@ -151,7 +153,8 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 ├── alembic/
 │   ├── env.py                           # Ambiente assíncrono lendo settings.async_postgres_url
 │   └── versions/
-│       └── 0001_initial_schema.py       # Migração baseline (tabelas + pgvector + HNSW)
+│       ├── 0001_initial_schema.py       # Migração baseline (tabelas + pgvector + HNSW)
+│       └── 0002_copilot_operational_tables.py # Tabelas company_admins e company_operational_state
 ├── Dockerfile                           # Imagem de produção com uvicorn --workers 2
 ├── docker-compose.yml                   # Stack local (Postgres, Redis, Evolution, API, Worker)
 ├── docker-compose.prod.yml              # Stack produção VPS (Caddy SSL + rede bridge isolada)
@@ -206,11 +209,12 @@ O microsserviço foi concebido sob os princípios de Clean Architecture, Orienta
 └── tests/
     ├── conftest.py                      # Configuração offline determinística da suíte pytest
     ├── test_copilot_agent.py            # 7 testes do Copiloto Operacional, Human-in-the-loop e Guardrails
-    ├── test_harness.py                  # 13 testes de fluxo multi-tenant, RAG, memória e visão Pix
-    ├── test_guardrails_security.py      # 7 testes de segurança Red Teaming NVIDIA NeMo-Guardrails
+    ├── test_phase2_features.py          # 4 testes da Fase 2 (OrderRecord + cozinha, áudio, pausa pós-handoff, onboarding/RAG)
+    ├── test_harness.py                  # 14 testes de fluxo multi-tenant, RAG, memória e visão Pix
+    ├── test_guardrails_security.py      # 9 testes de segurança Red Teaming NVIDIA NeMo-Guardrails
     ├── test_connection_monitoring.py    # 4 testes de monitoramento CONNECTION_UPDATE e volumes
     ├── test_human_simulation.py         # 5 testes de digitação humanizada, presença e debounce Redis
-    ├── test_production_hardening.py     # 6 testes de hardening V2 (Auth, Fila/DLQ, Retry, Push, HNSW)
+    ├── test_production_hardening.py     # 9 testes de hardening V2 (Auth fail-closed, Redis multi-worker, Fila/DLQ, Retry, Push, HNSW)
     ├── test_prompt_evals.py             # 2 testes de métricas de Evals e validação do Golden Dataset Quality Gate
     └── test_ops_router.py               # 16 testes de autorização, autenticação PBKDF2 e isolamento de rotas Ops
 ```

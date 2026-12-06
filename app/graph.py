@@ -1,3 +1,5 @@
+import json
+import re
 from typing import Any, Dict, List, Literal, Optional
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -73,6 +75,8 @@ async def resolve_company(state: BotState, config: RunnableConfig) -> Dict[str, 
             updates["delivery_address"] = sess_data.get("delivery_address")
         if not state.payment_method and sess_data.get("payment_method"):
             updates["payment_method"] = sess_data.get("payment_method")
+        if sess_data.get("human_handoff") is True:
+            updates["human_handoff"] = True
     else:
         new_session = CustomerSession(
             company_id=company.id,
@@ -89,7 +93,7 @@ async def resolve_company(state: BotState, config: RunnableConfig) -> Dict[str, 
 
 def route_by_segment(state: BotState) -> str:
     """Roteador condicional dinâmico por segmento de atuação e etapa da conversa."""
-    if not state.company_id:
+    if not state.company_id or state.human_handoff:
         return "persist_session"
 
     if state.current_step == "ai_reasoning":
@@ -369,7 +373,15 @@ async def ai_reasoning_node(state: BotState, config: RunnableConfig) -> Dict[str
     else:
         try:
             response = await llm.ainvoke(messages)
-            response_text = response.content if hasattr(response, "content") else str(response)
+            raw_content = response.content if hasattr(response, "content") else response
+            if isinstance(raw_content, list):
+                parts = [
+                    item.get("text", "") if isinstance(item, dict) else str(item)
+                    for item in raw_content
+                ]
+                response_text = "\n".join(p for p in parts if p).strip()
+            else:
+                response_text = str(raw_content or "")
 
             # Se for do segmento de pizzaria e o cliente apenas saudou ou pediu cardápio,
             # e a resposta gerada foi muito vaga (ex: "como posso ajudar"), injeta o menu compacto
@@ -408,6 +420,37 @@ async def ai_reasoning_node(state: BotState, config: RunnableConfig) -> Dict[str
                 else:
                     response_text = f"Olá! Bem-vindo à {company.name}. Como posso te ajudar hoje?"
 
+    # Limpeza da tag estruturada de pedido (<!--ORDER_JSON:...-->) e persistência do OrderRecord
+    created_order_id: Optional[str] = None
+    parsed_cart: Optional[List[Dict[str, Any]]] = None
+    parsed_address: Optional[str] = None
+    parsed_payment: Optional[str] = None
+
+    order_match = re.search(r"<!--ORDER_JSON:(\{.*?\})-->", response_text, re.DOTALL)
+    if order_match:
+        try:
+            order_payload = json.loads(order_match.group(1))
+            raw_items = order_payload.get("items") or [{"descricao": "Pedido WhatsApp", "quantidade": 1}]
+            parsed_cart = raw_items if isinstance(raw_items, list) else [{"descricao": str(raw_items), "quantidade": 1}]
+            parsed_address = str(order_payload.get("delivery_address") or "Retirada no balcão")
+            parsed_payment = str(order_payload.get("payment_method") or "A combinar")
+
+            new_order = OrderRecord(
+                company_id=state.company_id,
+                customer_phone=state.phone_number,
+                customer_name=state.customer_name,
+                items=parsed_cart,
+                delivery_address=parsed_address,
+                payment_method=parsed_payment,
+                status="recebido",
+            )
+            db.add(new_order)
+            await db.flush()
+            created_order_id = new_order.id
+        except Exception:
+            pass
+        response_text = re.sub(r"\s*<!--ORDER_JSON:\{.*?\}-->", "", response_text, flags=re.DOTALL).strip()
+
     # Limpeza de asteriscos se exigido pelas diretrizes do segmento
     if company.segment in ["pizzaria_lanches", "pizzaria", "lanchonete"]:
         response_text = response_text.replace("*", "")
@@ -431,11 +474,17 @@ async def ai_reasoning_node(state: BotState, config: RunnableConfig) -> Dict[str
         or any(w in low_resp for w in ["atendente humano", "especialista no balcão", "transferindo para", "equipe do balcão"])
     )
 
-    return {
+    output: Dict[str, Any] = {
         "rag_context": rag_context,
         "bot_response": response_text,
         "human_handoff": needs_handoff,
     }
+    if created_order_id:
+        output["order_id"] = created_order_id
+        output["cart"] = parsed_cart or []
+        output["delivery_address"] = parsed_address
+        output["payment_method"] = parsed_payment
+    return output
 
 
 # Alias para conformidade com diferentes referências

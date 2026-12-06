@@ -13,9 +13,9 @@ from app.operational_service import OperationalService, normalize_phone
 
 logger = logging.getLogger(__name__)
 
-# Cache de sessões do Copiloto em memória para confirmação de ações pendentes (Human-in-the-loop)
-# Em produção, pode ser chave no Redis: f"copilot:session:{admin_phone}"
+# Cache de sessões do Copiloto: usa Redis em produção (multi-worker safe) com fallback em memória
 _COPILOT_PENDING_ACTIONS: Dict[str, Dict[str, Any]] = {}
+_PENDING_TTL_SECONDS = 600
 
 
 def _get_copilot_llm():
@@ -115,12 +115,44 @@ class CopilotAgent:
 
         return {"intent": "UNKNOWN"}
 
+    @staticmethod
+    async def _get_pending(admin_key: str, redis=None) -> Optional[Dict[str, Any]]:
+        if redis is not None:
+            try:
+                raw = await redis.get(f"copilot:pending:{admin_key}")
+                if raw:
+                    return json.loads(raw)
+                return None
+            except Exception as exc:
+                logger.warning(f"[Copilot] Erro ao ler estado pendente no Redis: {exc}")
+        return _COPILOT_PENDING_ACTIONS.get(admin_key)
+
+    @staticmethod
+    async def _set_pending(admin_key: str, data: Dict[str, Any], redis=None) -> None:
+        if redis is not None:
+            try:
+                await redis.set(f"copilot:pending:{admin_key}", json.dumps(data), ex=_PENDING_TTL_SECONDS)
+                return
+            except Exception as exc:
+                logger.warning(f"[Copilot] Erro ao gravar estado pendente no Redis: {exc}")
+        _COPILOT_PENDING_ACTIONS[admin_key] = data
+
+    @staticmethod
+    async def _clear_pending(admin_key: str, redis=None) -> None:
+        if redis is not None:
+            try:
+                await redis.delete(f"copilot:pending:{admin_key}")
+            except Exception as exc:
+                logger.warning(f"[Copilot] Erro ao limpar estado pendente no Redis: {exc}")
+        _COPILOT_PENDING_ACTIONS.pop(admin_key, None)
+
     @classmethod
     async def process_message(
         cls,
         session: AsyncSession,
         sender_phone: str,
         message_text: str,
+        redis=None,
     ) -> str:
         """
         Processa a mensagem recebida de um gestor, aplica validações de segurança cognitiva (NVIDIA NeMo Guardrails),
@@ -136,7 +168,7 @@ class CopilotAgent:
                 "Tentativas de injeção de instruções, comandos maliciosos ou solicitações de credenciais são registradas para auditoria."
             )
 
-        raw_response = await cls._execute_action(session, phone, message_text)
+        raw_response = await cls._execute_action(session, phone, message_text, redis=redis)
 
         # Inspeção de Saída (Prevenção de vazamento de credenciais e segredos)
         return security_guardrails.inspect_output(raw_response, phone=phone)
@@ -147,6 +179,7 @@ class CopilotAgent:
         session: AsyncSession,
         phone: str,
         message_text: str,
+        redis=None,
     ) -> str:
         admin_data = await OperationalService.get_admin_by_phone(session, phone)
 
@@ -164,13 +197,13 @@ class CopilotAgent:
         admin_key = admin.phone_number
 
         # 2. Tratamento de Ação Pendente de Confirmação (Human-in-the-loop)
-        pending = _COPILOT_PENDING_ACTIONS.get(admin_key)
+        pending = await cls._get_pending(admin_key, redis=redis)
         heuristic = cls._heuristic_parser(message_text)
 
         if pending:
             if heuristic.get("intent") == "CONFIRM":
                 action = pending.get("action")
-                _COPILOT_PENDING_ACTIONS.pop(admin_key, None)
+                await cls._clear_pending(admin_key, redis=redis)
 
                 if action == "PAUSE_ITEMS":
                     items = pending.get("items", [])
@@ -215,7 +248,7 @@ class CopilotAgent:
                     )
 
             elif heuristic.get("intent") == "CANCEL":
-                _COPILOT_PENDING_ACTIONS.pop(admin_key, None)
+                await cls._clear_pending(admin_key, redis=redis)
                 return "❌ *Operação cancelada!* Nenhuma alteração foi realizada no cardápio ou na operação da sua loja."
 
         # 3. Análise da Intenção (Gemini com fallback Heurístico)
@@ -291,7 +324,7 @@ class CopilotAgent:
         # 5. Comandos que Alteram a Operação -> Exigem Confirmação (Human-in-the-loop)
         if intent == "PAUSE_ITEMS":
             items = parsed.get("items") or ["Item Informado"]
-            _COPILOT_PENDING_ACTIONS[admin_key] = {"action": "PAUSE_ITEMS", "items": items}
+            await cls._set_pending(admin_key, {"action": "PAUSE_ITEMS", "items": items}, redis=redis)
             return (
                 f"⚠️ *Atenção - Gestão de Cardápio ({company.name})*\n\n"
                 f"Você solicitou pausar os seguintes itens como *esgotados*:\n"
@@ -301,7 +334,7 @@ class CopilotAgent:
 
         elif intent == "RESUME_ITEMS":
             items = parsed.get("items") or ["Item Informado"]
-            _COPILOT_PENDING_ACTIONS[admin_key] = {"action": "RESUME_ITEMS", "items": items}
+            await cls._set_pending(admin_key, {"action": "RESUME_ITEMS", "items": items}, redis=redis)
             return (
                 f"🔄 *Reativação de Itens ({company.name})*\n\n"
                 f"Deseja reativar no cardápio de vendas os itens:\n"
@@ -311,7 +344,7 @@ class CopilotAgent:
 
         elif intent == "SET_DELIVERY_TIME":
             time_est = parsed.get("delivery_time") or "50 a 60 minutos"
-            _COPILOT_PENDING_ACTIONS[admin_key] = {"action": "SET_DELIVERY_TIME", "delivery_time": time_est}
+            await cls._set_pending(admin_key, {"action": "SET_DELIVERY_TIME", "delivery_time": time_est}, redis=redis)
             return (
                 f"🛵 *Ajuste no Tempo de Entrega ({company.name})*\n\n"
                 f"Alterar a estimativa informada aos clientes para: *{time_est}*.\n\n"
@@ -320,7 +353,7 @@ class CopilotAgent:
 
         elif intent == "PAUSE_STORE":
             mins = parsed.get("pause_minutes", 30)
-            _COPILOT_PENDING_ACTIONS[admin_key] = {"action": "PAUSE_STORE", "pause_minutes": mins}
+            await cls._set_pending(admin_key, {"action": "PAUSE_STORE", "pause_minutes": mins}, redis=redis)
             return (
                 f"⏸️ *Pausa de Emergência na Cozinha ({company.name})*\n\n"
                 f"Você está prestes a *suspender novos pedidos por {mins} minutos*.\n"
@@ -329,7 +362,7 @@ class CopilotAgent:
             )
 
         elif intent == "RESUME_STORE":
-            _COPILOT_PENDING_ACTIONS[admin_key] = {"action": "RESUME_STORE"}
+            await cls._set_pending(admin_key, {"action": "RESUME_STORE"}, redis=redis)
             return (
                 f"▶️ *Reabertura de Loja ({company.name})*\n\n"
                 f"Deseja reabrir o recebimento de pedidos agora?\n\n"

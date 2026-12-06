@@ -78,3 +78,43 @@ async def extract_receipt_info(image_b64: str, api_key: Optional[str] = None) ->
 
     return None
 
+
+async def transcribe_audio_base64(
+    audio_b64: str,
+    mime_type: str = "audio/ogg",
+    api_key: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Transcreve mensagens de áudio do WhatsApp (ogg/opus, mp3, mp4) usando Gemini 2.5 Flash.
+    Retorna o texto transcrito ou None em caso de falha.
+    """
+    if not audio_b64:
+        return None
+
+    if "," in audio_b64:
+        audio_b64 = audio_b64.split(",", 1)[1]
+
+    key = api_key or settings.GEMINI_API_KEY
+    if not key or key in {"mock-key", "mock-gemini-key", "sua_chave_real_do_gemini_aqui"} or key.startswith("mock"):
+        return None
+
+    try:
+        import base64
+        from google import genai
+        from google.genai import types
+
+        audio_bytes = base64.b64decode(audio_b64)
+        client = genai.Client(api_key=key)
+        resp = await client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[
+                "Transcreva exatamente o que foi falado neste áudio em português do Brasil. Retorne apenas a transcrição pura, sem comentários.",
+                types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+            ],
+        )
+        text = (resp.text or "").strip()
+        return text or None
+    except Exception as e:
+        logger.error(f"Erro ao transcrever áudio com Gemini: {e}")
+        return None
+

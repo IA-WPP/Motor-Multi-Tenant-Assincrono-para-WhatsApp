@@ -18,7 +18,7 @@ from app.models import AuditLog, Company
 from app.queue_worker import enqueue_webhook_event
 from app.schemas import EvolutionMessagePayload
 from app.security import verify_admin_api_key, verify_webhook_secret
-from app.vision import extract_receipt_info
+from app.vision import extract_receipt_info, transcribe_audio_base64
 from app.webhook_processor import process_webhook_payload
 
 logger = logging.getLogger("whatsapp_engine.main")
@@ -253,6 +253,7 @@ async def get_all_instances_health(
 async def copilot_webhook(
     payload: EvolutionMessagePayload,
     db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis_client),
 ):
     """
     Endpoint dedicado para o Copiloto Operacional (Canal Oficial dos Gestores e Cozinha).
@@ -264,11 +265,27 @@ async def copilot_webhook(
     sender_phone = payload.get_phone_number()
     message_text = payload.get_text_content() or ""
 
+    if not message_text.strip() and payload.is_audio():
+        instance_name_audio = payload.get_instance_name() or "ops-copilot"
+        audio_b64 = payload.get_inline_audio_base64()
+        if not audio_b64:
+            audio_b64 = await fetch_evolution_media_base64(
+                instance_name_audio, (payload.data or {}).get("message", {})
+            )
+        if audio_b64:
+            transcribed = await transcribe_audio_base64(
+                audio_b64,
+                mime_type=payload.get_audio_mime_type(),
+            )
+            if transcribed:
+                message_text = transcribed
+
     if not message_text.strip():
         return JSONResponse(status_code=status.HTTP_200_OK, content={"status": "empty_message"})
 
     from app.copilot_agent import CopilotAgent
-    response_text = await CopilotAgent.process_message(db, sender_phone, message_text)
+    response_text = await CopilotAgent.process_message(db, sender_phone, message_text, redis=redis)
+    await db.commit()
 
     # Dispara a resposta de volta ao gestor pelo WhatsApp da plataforma
     instance_name = payload.get_instance_name() or "ops-copilot"
@@ -317,4 +334,236 @@ async def register_company_admin(
     await db.commit()
     await db.refresh(admin)
     return {"status": "created", "admin_id": admin.id, "phone_number": admin.phone_number, "name": admin.name}
+
+
+# =====================================================================
+# ROTAS DE ONBOARDING, CATÁLOGO RAG E RETOMADA DE BOT (FASE 2 SAAS)
+# =====================================================================
+
+@app.get("/admin/companies", dependencies=[Depends(verify_admin_api_key)])
+async def list_companies(db: AsyncSession = Depends(get_db)):
+    """Lista todas as empresas/tenants cadastradas na plataforma."""
+    res = await db.execute(select(Company).order_by(Company.created_at.desc()))
+    companies = res.scalars().all()
+    return {
+        "total": len(companies),
+        "companies": [
+            {
+                "id": c.id,
+                "owner_id": c.owner_id,
+                "name": c.name,
+                "instance_name": c.instance_name,
+                "segment": c.segment,
+                "phone_number": c.phone_number,
+                "active": c.active,
+                "settings": c.settings,
+            }
+            for c in companies
+        ],
+    }
+
+
+@app.post("/admin/companies", dependencies=[Depends(verify_admin_api_key)], status_code=status.HTTP_201_CREATED)
+async def create_company(payload: Dict[str, Any], db: AsyncSession = Depends(get_db)):
+    """Cadastra uma nova empresa/negócio local para operação multi-tenant."""
+    name = str(payload.get("name") or "").strip()
+    instance_name = str(payload.get("instance_name") or "").strip()
+    segment = str(payload.get("segment") or "pizzaria_lanches").strip()
+    owner_id = str(payload.get("owner_id") or "platform").strip()
+    phone_number = payload.get("phone_number")
+    comp_settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+
+    if not name or not instance_name:
+        raise HTTPException(status_code=400, detail="Campos 'name' e 'instance_name' são obrigatórios.")
+
+    existing = (
+        await db.execute(select(Company).where(Company.instance_name == instance_name))
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=409, detail="Já existe empresa com esse instance_name.")
+
+    company = Company(
+        owner_id=owner_id,
+        name=name,
+        instance_name=instance_name,
+        segment=segment,
+        phone_number=phone_number,
+        settings=comp_settings,
+        active=bool(payload.get("active", True)),
+    )
+    db.add(company)
+    await db.commit()
+    await db.refresh(company)
+    return {
+        "status": "created",
+        "company_id": company.id,
+        "name": company.name,
+        "instance_name": company.instance_name,
+        "segment": company.segment,
+    }
+
+
+@app.patch("/admin/companies/{company_id}", dependencies=[Depends(verify_admin_api_key)])
+async def update_company(company_id: str, payload: Dict[str, Any], db: AsyncSession = Depends(get_db)):
+    """Atualiza dados cadastrais, status ou settings de uma empresa existente."""
+    company = (await db.execute(select(Company).where(Company.id == company_id))).scalar_one_or_none()
+    if not company:
+        raise HTTPException(status_code=404, detail="Empresa não localizada.")
+
+    if "name" in payload and payload["name"]:
+        company.name = str(payload["name"]).strip()
+    if "segment" in payload and payload["segment"]:
+        company.segment = str(payload["segment"]).strip()
+    if "phone_number" in payload:
+        company.phone_number = payload["phone_number"]
+    if "active" in payload:
+        company.active = bool(payload["active"])
+    if "settings" in payload and isinstance(payload["settings"], dict):
+        merged = dict(company.settings or {})
+        merged.update(payload["settings"])
+        company.settings = merged
+
+    await db.commit()
+    await db.refresh(company)
+    return {
+        "status": "updated",
+        "company_id": company.id,
+        "name": company.name,
+        "active": company.active,
+        "settings": company.settings,
+    }
+
+
+@app.get("/admin/companies/{company_id}/catalog", dependencies=[Depends(verify_admin_api_key)])
+async def list_company_catalog(company_id: str, db: AsyncSession = Depends(get_db)):
+    """Lista todos os itens de catálogo RAG cadastrados para a empresa."""
+    from app.models import KnowledgeChunk
+
+    company = (await db.execute(select(Company).where(Company.id == company_id))).scalar_one_or_none()
+    if not company:
+        raise HTTPException(status_code=404, detail="Empresa não localizada.")
+
+    res = await db.execute(
+        select(KnowledgeChunk)
+        .where(KnowledgeChunk.company_id == company_id)
+        .order_by(KnowledgeChunk.created_at.desc())
+    )
+    chunks = res.scalars().all()
+    return {
+        "company_id": company_id,
+        "total": len(chunks),
+        "items": [
+            {
+                "id": ch.id,
+                "content": ch.content,
+                "metadata_info": ch.metadata_info,
+                "created_at": ch.created_at.isoformat() if ch.created_at else None,
+            }
+            for ch in chunks
+        ],
+    }
+
+
+@app.post("/admin/companies/{company_id}/catalog", dependencies=[Depends(verify_admin_api_key)], status_code=status.HTTP_201_CREATED)
+async def add_company_catalog_items(
+    company_id: str,
+    payload: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    redis=Depends(get_redis_client),
+):
+    """Adiciona um ou mais itens ao catálogo vetorial RAG da empresa gerando embeddings automaticamente."""
+    from app.embeddings import generate_semantic_embedding
+    from app.models import KnowledgeChunk
+
+    company = (await db.execute(select(Company).where(Company.id == company_id))).scalar_one_or_none()
+    if not company:
+        raise HTTPException(status_code=404, detail="Empresa não localizada.")
+
+    raw_items = payload.get("items")
+    if raw_items is None:
+        raw_items = [{"content": payload.get("content", ""), "metadata_info": payload.get("metadata_info", {})}]
+
+    if not isinstance(raw_items, list) or not raw_items:
+        raise HTTPException(status_code=400, detail="Informe 'content' ou lista 'items' não vazia.")
+
+    created_ids = []
+    api_key = (company.settings or {}).get("gemini_api_key")
+    for item in raw_items:
+        content = str((item or {}).get("content") or "").strip()
+        if not content:
+            continue
+        meta = (item or {}).get("metadata_info")
+        if not isinstance(meta, dict):
+            meta = {}
+        emb = await generate_semantic_embedding(content, api_key=api_key, redis_client=redis)
+        chunk = KnowledgeChunk(
+            company_id=company_id,
+            content=content,
+            metadata_info=meta,
+            embedding=emb,
+        )
+        db.add(chunk)
+        await db.flush()
+        created_ids.append(chunk.id)
+
+    if not created_ids:
+        raise HTTPException(status_code=400, detail="Nenhum item válido com 'content' foi informado.")
+
+    await db.commit()
+    return {"status": "created", "company_id": company_id, "created_count": len(created_ids), "chunk_ids": created_ids}
+
+
+@app.delete("/admin/companies/{company_id}/catalog/{chunk_id}", dependencies=[Depends(verify_admin_api_key)])
+async def delete_company_catalog_item(
+    company_id: str,
+    chunk_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove um item do catálogo RAG garantindo isolamento por company_id."""
+    from app.models import KnowledgeChunk
+
+    chunk = (
+        await db.execute(
+            select(KnowledgeChunk).where(
+                KnowledgeChunk.id == chunk_id,
+                KnowledgeChunk.company_id == company_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not chunk:
+        raise HTTPException(status_code=404, detail="Item de catálogo não localizado para esta empresa.")
+
+    await db.delete(chunk)
+    await db.commit()
+    return {"status": "deleted", "chunk_id": chunk_id}
+
+
+@app.post("/admin/companies/{company_id}/sessions/{phone_number}/resume-bot", dependencies=[Depends(verify_admin_api_key)])
+async def resume_customer_bot_session(
+    company_id: str,
+    phone_number: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Encerra o transbordo humano (human_handoff=False) devolvendo o atendimento do cliente para o bot."""
+    from app.models import CustomerSession
+    from app.operational_service import normalize_phone
+
+    clean_phone = normalize_phone(phone_number)
+    sess = (
+        await db.execute(
+            select(CustomerSession).where(
+                CustomerSession.company_id == company_id,
+                CustomerSession.phone_number == clean_phone,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if not sess:
+        raise HTTPException(status_code=404, detail="Sessão do cliente não localizada.")
+
+    data = dict(sess.session_data or {})
+    data["human_handoff"] = False
+    sess.session_data = data
+    await db.commit()
+    return {"status": "resumed", "company_id": company_id, "phone_number": clean_phone, "human_handoff": False}
 

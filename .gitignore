@@ -23,6 +23,8 @@ build/
 .coverage
 htmlcov/
 *.log
+*.db
+local_dev.db
 data/
 postgres_data/
 redis_data/

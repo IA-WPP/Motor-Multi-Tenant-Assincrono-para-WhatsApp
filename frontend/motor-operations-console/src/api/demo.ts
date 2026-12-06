@@ -72,4 +72,9 @@ export const demoApi: OperationsApi = {
     status: 'recebido', paymentMethod: 'pix', at: c.updatedAt,
     items: [{ name: 'Produto de demonstração', quantity: 2 }],
   })), signal),
+  resumeBot: sessionId => wait({ status: 'resumed', sessionId, humanHandoff: false }),
+  createCompany: payload => wait({ id: `t-${Date.now()}`, name: payload.name, instanceName: payload.instance_name, segment: payload.segment }),
+  listCatalog: () => wait([{ id: 'demo-1', content: 'Pizza Calabresa Grande R$ 52,00', metadata: { preco: 52 } }]),
+  addCatalogItem: (_companyId, content, metadata) => wait({ id: `demo-${Date.now()}`, content, metadata }),
+  deleteCatalogItem: (_companyId, chunkId) => wait({ status: 'deleted', id: chunkId }),
 };

@@ -63,6 +63,11 @@ function createResilientApi(): OperationsApi {
         return await demoApi.orders(tenantId, from, to, signal);
       }
     },
+    resumeBot: sessionId => http.resumeBot(sessionId),
+    createCompany: payload => http.createCompany(payload),
+    listCatalog: companyId => http.listCatalog(companyId),
+    addCatalogItem: (companyId, content, metadata) => http.addCatalogItem(companyId, content, metadata),
+    deleteCatalogItem: (companyId, chunkId) => http.deleteCatalogItem(companyId, chunkId),
   };
 }
 

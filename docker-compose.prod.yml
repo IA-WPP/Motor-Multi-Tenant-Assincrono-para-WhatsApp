@@ -22,6 +22,8 @@ services:
     image: redis:7-alpine
     container_name: ia_wpp_redis_prod
     restart: always
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}"]
     networks:
       - bot-network
@@ -68,6 +70,7 @@ services:
     networks:
       - bot-network
     environment:
+      - APP_ENV=production
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
@@ -80,7 +83,10 @@ services:
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
       - ADMIN_API_KEY=${ADMIN_API_KEY:-}
       - ASYNC_QUEUE_ENABLED=${ASYNC_QUEUE_ENABLED:-true}
+      - USE_REAL_EMBEDDINGS=${USE_REAL_EMBEDDINGS:-true}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - OPS_USERS_JSON=${OPS_USERS_JSON:-{}}
+      - OPS_ALLOW_HTTP_LOCAL=${OPS_ALLOW_HTTP_LOCAL:-false}
     depends_on:
       postgres:
         condition: service_healthy
@@ -97,6 +103,7 @@ services:
     networks:
       - bot-network
     environment:
+      - APP_ENV=production
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
@@ -106,12 +113,27 @@ services:
       - EVOLUTION_API_URL=http://evolution-api:8080
       - EVOLUTION_API_KEY=${EVOLUTION_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - USE_REAL_EMBEDDINGS=${USE_REAL_EMBEDDINGS:-true}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  motor-console:
+    build:
+      context: ./frontend/motor-operations-console
+      dockerfile: Dockerfile
+      args:
+        VITE_DATA_SOURCE: api
+        VITE_API_BASE_URL: ""
+    container_name: ia_wpp_console_prod
+    restart: always
+    networks:
+      - bot-network
+    depends_on:
+      - api
 
   caddy:
     image: caddy:2-alpine
@@ -125,6 +147,8 @@ services:
     environment:
       - DOMAIN_API=${DOMAIN_API}
       - DOMAIN_EVOLUTION=${DOMAIN_EVOLUTION}
+      - DOMAIN_CONSOLE=${DOMAIN_CONSOLE:-console.seudominio.com}
+      - ACME_EMAIL=${ACME_EMAIL:-admin@seudominio.com}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -132,6 +156,7 @@ services:
     depends_on:
       - api
       - evolution-api
+      - motor-console
 
 volumes:
   postgres_prod_data:

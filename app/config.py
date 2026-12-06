@@ -26,9 +26,12 @@ class Settings(BaseSettings):
 
     GEMINI_API_KEY: str = "mock-key"
 
-    # Segurança de borda e autenticação
+    # Ambiente e segurança de borda
+    APP_ENV: str = "development"
     WEBHOOK_SECRET: str = ""
     ADMIN_API_KEY: str = ""
+    OPS_ALLOW_HTTP_LOCAL: bool = False
+    OPS_USERS_JSON: str = "{}"
 
     # Escala assíncrona e alertas ativos
     ASYNC_QUEUE_ENABLED: bool = False

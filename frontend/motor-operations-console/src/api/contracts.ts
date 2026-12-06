@@ -52,6 +52,16 @@ export type OpsEvent = z.infer<typeof EventSchema>;
 export type Instance = z.infer<typeof InstanceSchema>;
 export type Overview = z.infer<typeof OverviewSchema>;
 export type Queue = z.infer<typeof QueueSchema>;
+export const CatalogItemSchema = z.object({
+  id: z.string(), content: z.string(), metadata: z.record(z.unknown()).optional(), createdAt: z.string().nullable().optional(),
+});
+export type CatalogItem = z.infer<typeof CatalogItemSchema>;
+
+export const CompanyCreatedSchema = z.object({
+  id: z.string(), name: z.string(), instanceName: z.string(), segment: z.string(),
+});
+export type CompanyCreated = z.infer<typeof CompanyCreatedSchema>;
+
 export type ConversationQuery = {
   tenantId: string | null; search: string; status: string; from: string; to: string; cursor?: string;
 };
@@ -63,4 +73,9 @@ export interface OperationsApi {
   instances(tenantId: string | null, signal?: AbortSignal): Promise<Instance[]>;
   queues(tenantId: string | null, signal?: AbortSignal): Promise<Queue[]>;
   orders(tenantId: string | null, from: string, to: string, signal?: AbortSignal): Promise<Order[]>;
+  resumeBot(sessionId: string): Promise<{ status: string; sessionId: string; humanHandoff: boolean }>;
+  createCompany(payload: { name: string; instance_name: string; segment: string; phone_number?: string; settings?: Record<string, unknown> }): Promise<CompanyCreated>;
+  listCatalog(companyId: string): Promise<CatalogItem[]>;
+  addCatalogItem(companyId: string, content: string, metadata?: Record<string, unknown>): Promise<CatalogItem>;
+  deleteCatalogItem(companyId: string, chunkId: string): Promise<{ status: string; id: string }>;
 }
